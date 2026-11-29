@@ -1,5 +1,8 @@
 """Vector similarity search over the tool catalog."""
 
+# why: module-level caches are shared state reset by invalidate_catalog_cache.
+# pylint: disable=global-statement
+
 from __future__ import annotations
 
 import logging
@@ -25,7 +28,9 @@ def load_catalog(catalog_path: Path = DEFAULT_CATALOG_PATH) -> Catalog:
                 "Catalog not found at %s — returning empty catalog", catalog_path
             )
             return Catalog()
-        _catalog_cache = Catalog.model_validate_json(catalog_path.read_text())
+        _catalog_cache = Catalog.model_validate_json(
+            catalog_path.read_text(encoding="utf-8")
+        )
     return _catalog_cache
 
 
@@ -46,6 +51,7 @@ def load_vector_store(db_path: Path) -> VectorStore | None:
 
 
 def invalidate_catalog_cache() -> None:
+    """Drop the cached catalog and vector index so the next call reloads them."""
     global _catalog_cache, _vector_store_cache
     _catalog_cache = None
     _vector_store_cache = None

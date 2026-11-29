@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
+import tempfile
 
 import pytest
+
 from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 from src.catalog.vector_store import build_index
 from src.tools.search_tools import invalidate_catalog_cache, search_tools
@@ -163,7 +164,7 @@ def test_empty_catalog_returns_empty():
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
         path = Path(f.name)
     catalog = Catalog(backends=[])
-    path.write_text(catalog.model_dump_json())
+    path.write_text(catalog.model_dump_json(), encoding="utf-8")
     # No .db written — vector store missing → empty result
     results = search_tools("anything", catalog_path=path)
     assert results == []
