@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+import logging
 import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 from typing import TYPE_CHECKING, Literal
@@ -18,6 +20,8 @@ from src.sandbox.bridge import BridgeServer
 if TYPE_CHECKING:
     from src.backends.connection_manager import ConnectionManager
 
+logger = logging.getLogger(__name__)
+
 SANDBOX_DIR = Path(__file__).resolve().parent
 RUNNER = SANDBOX_DIR / "runner.py"
 SOCKET_FILE = "bridge.sock"
@@ -26,7 +30,8 @@ MINIMAL_PATH = "/usr/bin:/bin"
 DRAIN_LIMIT_S = 2
 OUTPUT_BUDGET = 20_000
 STDERR_RESERVE = 4_000
-READ_CHUNK = 65_536
+SANDBOX_TMP = "/tmp"  # noqa: S108
+SELF_TEST_TIMEOUT_S = 10
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,39 @@ def _minimal_env() -> dict[str, str]:
     return {"PATH": MINIMAL_PATH, "HOME": str(Path.home()), "LANG": "C.UTF-8"}
 
 
+def _bwrap_args(run_dir: Path, import_dirs: list[Path]) -> list[str]:
+    home = str(Path.home())
+    env_args = [
+        arg for key, value in _minimal_env().items() for arg in ("--setenv", key, value)
+    ]
+    args = [
+        shutil.which("bwrap") or "bwrap",
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+        *env_args,
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--tmpfs", "/run",
+    ]  # fmt: skip
+    if os.path.isdir("/var/run") and not os.path.islink("/var/run"):
+        args += ["--tmpfs", "/var/run"]
+    args += ["--tmpfs", home]
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir and not Path(runtime_dir).is_relative_to("/run"):
+        args += ["--tmpfs", runtime_dir]
+    for bound in [os.path.realpath(sys.base_prefix), *map(str, import_dirs)]:
+        args += ["--ro-bind", bound, bound]
+    return [
+        *args,
+        "--remount-ro", home,
+        "--bind", str(run_dir), SANDBOX_TMP,
+        "--chdir", SANDBOX_TMP,
+    ]  # fmt: skip
+
+
 def build_command(
     isolated: bool, run_dir: Path, import_dirs: list[Path]
 ) -> tuple[list[str], dict[str, str]]:
@@ -67,16 +105,64 @@ def build_command(
     Returns:
         tuple[list[str], dict[str, str]]: The argv and the minimal environment.
     """
-    del isolated
+    if isolated:
+        prefix = [*_bwrap_args(run_dir, import_dirs), os.path.realpath(sys.executable)]
+        seen_run_dir = Path(SANDBOX_TMP)
+    else:
+        prefix = [sys.executable]
+        seen_run_dir = run_dir
     argv = [
-        sys.executable,
+        *prefix,
         "-I",
         str(RUNNER),
-        str(run_dir / SOCKET_FILE),
-        str(run_dir / CODE_FILE),
+        str(seen_run_dir / SOCKET_FILE),
+        str(seen_run_dir / CODE_FILE),
         *map(str, import_dirs),
     ]
     return argv, _minimal_env()
+
+
+def resolve_isolation(mode: str) -> tuple[bool, str | None]:
+    """Decide once at startup whether runs can use bwrap.
+
+    Args:
+        mode: "bwrap" or "none".
+
+    Returns:
+        tuple[bool, str | None]: Whether runs are isolated, and why not when
+        bwrap mode falls back.
+    """
+    if mode != "bwrap":
+        return False, None
+    reason: str | None
+    if sys.platform != "linux":
+        reason = f"not Linux ({sys.platform})"
+    elif shutil.which("bwrap") is None:
+        reason = "bwrap not found on PATH"
+    else:
+        reason = _self_test()
+    if reason is not None:
+        logger.info('"bwrap isolation unavailable: %s"', reason)
+    return reason is None, reason
+
+
+def _self_test() -> str | None:
+    with tempfile.TemporaryDirectory(prefix="mcp-exec-") as run_dir:
+        argv = [*_bwrap_args(Path(run_dir), [SANDBOX_DIR]), "true"]
+        try:
+            result = subprocess.run(  # noqa: S603
+                argv,
+                env=_minimal_env(),
+                capture_output=True,
+                text=True,
+                timeout=SELF_TEST_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"self-test failed: {exc}"
+    if result.returncode != 0:
+        return f"self-test failed: {result.stderr.strip()}"
+    return None
 
 
 def _apply_budget(stdout: str, stderr: str) -> tuple[str, str, int]:

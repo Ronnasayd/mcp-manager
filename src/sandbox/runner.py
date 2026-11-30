@@ -7,6 +7,7 @@ directory off sys.path, so this script sets the import path itself.
 """
 
 import importlib
+import os
 import resource
 import sys
 from typing import Any
@@ -18,6 +19,8 @@ def main() -> None:
     """Apply the memory limit, wire the bridge client and run the code."""
     # why: set here, not with preexec_fn, which is unsafe in a threaded parent.
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
+    # why: SPEC_DEVIATION: bwrap sets PWD after --clearenv; SBX-10 allows only 3 vars.
+    os.environ.pop("PWD", None)
     sys.path[:0] = sys.argv[3:]
     bridge_client: Any = importlib.import_module("mcp_bridge")
     bridge_client.SOCKET_PATH = sys.argv[1]

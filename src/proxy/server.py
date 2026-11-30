@@ -19,7 +19,7 @@ from mcp.types import CallToolResult  # noqa: TC002
 from src.backends.connection_manager import ConnectionManager
 from src.catalog.builder import build_catalog, resolve_config
 from src.catalog.schema import BackendsConfig
-from src.sandbox.runner_process import SandboxConfig
+from src.sandbox.runner_process import SandboxConfig, resolve_isolation
 from src.tools.call_tool import call_tool as _call
 from src.tools.execute_code import execute_code as _execute
 from src.tools.get_tool_schema import get_tool_schema as _get_schema
@@ -72,6 +72,8 @@ def _register_execute_code(
         catalog_path: Tool catalog used by the bridge.
         sandbox: Sandbox settings for every run.
     """
+    if sandbox.mode == "bwrap" and not sandbox.isolated:
+        logger.warning('"bwrap not available: execute_code runs WITHOUT isolation"')
     configured = set(manager.server_ids())
     for unknown in sorted(sandbox.denied - configured):
         logger.warning('"--exec-deny names an unknown server id: %s"', unknown)
@@ -231,7 +233,7 @@ def _sandbox_config(mode: str, deny: str) -> SandboxConfig:
         mode=sandbox_mode,
         denied=_parse_deny(deny),
         generated_dir=None,
-        isolated=False,
+        isolated=resolve_isolation(sandbox_mode)[0],
     )
 
 

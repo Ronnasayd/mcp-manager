@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import sys
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -16,7 +17,8 @@ from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 from src.catalog.vector_store import build_index
 from src.proxy import server as server_module
 from src.proxy.server import build_mcp_server, main
-from src.sandbox.runner_process import RunOutcome, SandboxConfig
+from src.sandbox import runner_process
+from src.sandbox.runner_process import RunOutcome, SandboxConfig, resolve_isolation
 from src.tools import execute_code as execute_code_module
 
 if TYPE_CHECKING:
@@ -373,3 +375,104 @@ def test_sbx_13_invalid_env_sandbox_exits(monkeypatch, tmp_path, caplog):
 
     assert exc_info.value.code == 1
     assert "invalid MCP_PROXY_SANDBOX: docker (expected bwrap or none)" in caplog.text
+
+
+FALLBACK_WARNING = "bwrap not available: execute_code runs WITHOUT isolation"
+
+
+async def _fallback_run(
+    tmp_path: Path, catalog_path: Path, caplog: pytest.LogCaptureFixture
+) -> tuple[list[str], str]:
+    with caplog.at_level(logging.INFO):
+        isolated, _reason = resolve_isolation("bwrap")
+        sandbox = SandboxConfig(
+            mode="bwrap", denied=frozenset(), generated_dir=None, isolated=isolated
+        )
+        mcp = _build(tmp_path, catalog_path, sandbox=sandbox)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    result = await _execute(mcp, {"code": "print(1)"})
+    return warnings, _text(result)
+
+
+async def test_sbx_06_fallback_warnings(
+    tmp_path, catalog_path, manager, caplog, monkeypatch
+):
+    monkeypatch.setattr(runner_process.shutil, "which", lambda _name: None)
+
+    warnings, text = await _fallback_run(tmp_path, catalog_path, caplog)
+
+    assert len(warnings) == 1
+    assert FALLBACK_WARNING in warnings[0]
+    assert text == f"{WARNING_LINE}\n1\n"
+
+
+async def test_sbx_06_not_linux_falls_back(
+    tmp_path, catalog_path, manager, caplog, monkeypatch
+):
+    monkeypatch.setattr(runner_process.sys, "platform", "darwin")
+    monkeypatch.setattr(runner_process.shutil, "which", lambda _name: "/usr/bin/bwrap")
+
+    warnings, text = await _fallback_run(tmp_path, catalog_path, caplog)
+
+    assert len(warnings) == 1
+    assert FALLBACK_WARNING in warnings[0]
+    assert text == f"{WARNING_LINE}\n1\n"
+
+
+async def test_sbx_12_self_test_failure_falls_back(
+    tmp_path: Path,
+    catalog_path: Path,
+    manager: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runner_process.shutil, "which", lambda _name: "/usr/bin/bwrap")
+    self_tests: list[list[str]] = []
+
+    def failing_run(
+        argv: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        self_tests.append(argv)
+        return subprocess.CompletedProcess(
+            argv, 1, stdout="", stderr="bwrap: setting up uid map: Permission denied"
+        )
+
+    monkeypatch.setattr(runner_process.subprocess, "run", failing_run)
+
+    warnings, text = await _fallback_run(tmp_path, catalog_path, caplog)
+
+    assert len(self_tests) == 1
+    assert self_tests[0][0] == "/usr/bin/bwrap"
+    assert self_tests[0][-1] == "true"
+    assert "bwrap: setting up uid map: Permission denied" in caplog.text
+    assert len(warnings) == 1
+    assert FALLBACK_WARNING in warnings[0]
+    assert text == f"{WARNING_LINE}\n1\n"
+
+
+def test_sbx_07_none_mode_has_no_startup_warning(
+    tmp_path, catalog_path, manager, caplog
+):
+    with caplog.at_level(logging.INFO):
+        isolated, reason = resolve_isolation("none")
+        _build(tmp_path, catalog_path, sandbox=_unisolated())
+
+    assert (isolated, reason) == (False, None)
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_main_resolves_isolation_for_the_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    modes: list[str] = []
+
+    def fake_resolve(mode: str) -> tuple[bool, None]:
+        modes.append(mode)
+        return mode == "bwrap", None
+
+    monkeypatch.setattr(server_module, "resolve_isolation", fake_resolve)
+
+    captured = _run_main(monkeypatch, tmp_path, ["--sandbox", "bwrap"], {})
+
+    assert modes == ["bwrap"]
+    assert captured["sandbox"].isolated is True
