@@ -260,7 +260,10 @@ async def run_code(
     try:
         (run_dir / CODE_FILE).write_text(code, encoding="utf-8")
         await bridge.start(run_dir / SOCKET_FILE)
-        argv, env = build_command(config.isolated, run_dir, [SANDBOX_DIR])
+        import_dirs = [SANDBOX_DIR]
+        if config.generated_dir is not None:
+            import_dirs.append(config.generated_dir)
+        argv, env = build_command(config.isolated, run_dir, import_dirs)
         return await _run_process(argv, env, run_dir, timeout_s)
     finally:
         await bridge.close()

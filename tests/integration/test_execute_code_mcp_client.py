@@ -13,6 +13,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import TextContent
 import pytest
 
+from src.catalog.codegen import wrapper_key
 from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 from src.catalog.vector_store import build_index
 from src.proxy import server as server_module
@@ -110,9 +111,18 @@ def _build(
     sandbox: SandboxConfig | None = None,
 ) -> FastMCP:
     mcp, _ = build_mcp_server(
-        tmp_path / "backends.json", catalog_path, transport=transport, sandbox=sandbox
+        tmp_path / "backends.json",
+        catalog_path,
+        transport=transport,
+        sandbox=sandbox,
+        cache_root=tmp_path / "cache",
     )
     return mcp
+
+
+async def _instructions(mcp: FastMCP) -> str:
+    async with create_connected_server_and_client_session(mcp) as client:
+        return (await client.initialize()).instructions or ""
 
 
 async def _tool_names(mcp: FastMCP) -> set[str]:
@@ -168,6 +178,7 @@ async def test_exec_22_no_config_no_execute_code(tmp_path, catalog_path, manager
     names = await _tool_names(_build(tmp_path, catalog_path))
 
     assert names == EXISTING_TOOLS
+    assert not (tmp_path / "cache").exists()
 
 
 async def test_exec_16_default_timeout_via_client(
@@ -476,3 +487,125 @@ def test_main_resolves_isolation_for_the_mode(
 
     assert modes == ["bwrap"]
     assert captured["sandbox"].isolated is True
+
+
+async def test_wrap_07_wrappers_importable(tmp_path, catalog_path, manager):
+    mcp = _build(tmp_path, catalog_path, sandbox=_unisolated())
+    code = "from servers import server_a\nprint(server_a.search_records(query='x'))\n"
+
+    result = await _execute(mcp, {"code": code})
+
+    assert result.isError is False
+    assert _text(result) == f"{WARNING_LINE}\nok\n"
+    manager.call_tool.assert_awaited_once_with(
+        "server_a", "search_records", {"query": "x"}
+    )
+
+
+async def test_wrap_08_instructions_mention_execute_code(
+    tmp_path, catalog_path, manager
+):
+    generated = (
+        tmp_path
+        / "cache"
+        / "mcp-manager"
+        / "generated"
+        / wrapper_key(catalog_path.read_bytes(), frozenset())
+    )
+
+    instructions = await _instructions(
+        _build(tmp_path, catalog_path, sandbox=_unisolated())
+    )
+
+    assert "execute_code" in instructions
+    assert "several tool calls or large intermediate results" in instructions
+    assert str(generated / "servers") in instructions
+
+
+async def test_wrap_08_sse_instructions_unchanged(tmp_path, catalog_path, manager):
+    with_sandbox = await _instructions(
+        _build(tmp_path, catalog_path, transport="sse", sandbox=_unisolated())
+    )
+    without = await _instructions(_build(tmp_path, catalog_path))
+
+    assert with_sandbox == without
+    assert "execute_code" not in without
+    assert not (tmp_path / "cache").exists()
+
+
+async def _assert_generation_fallback(
+    mcp_factory: Any, caplog: pytest.LogCaptureFixture, hidden: str
+) -> None:
+    with caplog.at_level(logging.INFO):
+        mcp = mcp_factory()
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    instructions = await _instructions(mcp)
+
+    assert len(errors) == 1
+    assert "wrapper" in errors[0]
+    assert "execute_code" in await _tool_names(mcp)
+    assert "execute_code" in instructions
+    assert "from servers" not in instructions
+    assert hidden not in instructions
+
+
+async def test_wrap_09_generation_failure_fallback(
+    tmp_path, catalog_path, manager, caplog
+):
+    missing = tmp_path / "missing.json"
+
+    await _assert_generation_fallback(
+        lambda: _build(tmp_path, missing, sandbox=_unisolated()),
+        caplog,
+        str(tmp_path / "cache"),
+    )
+
+
+async def test_wrap_09_read_only_cache_fallback(
+    tmp_path, catalog_path, manager, caplog
+):
+    read_only = tmp_path / "read-only"
+    read_only.mkdir(mode=0o500)
+    try:
+        await _assert_generation_fallback(
+            lambda: build_mcp_server(
+                tmp_path / "backends.json",
+                catalog_path,
+                sandbox=_unisolated(),
+                cache_root=read_only,
+            )[0],
+            caplog,
+            str(read_only),
+        )
+        assert not list(read_only.iterdir())
+    finally:
+        read_only.chmod(0o700)
+
+
+def _generated_keys(cache: Path) -> list[str]:
+    return [p.name for p in (cache / "mcp-manager" / "generated").iterdir()]
+
+
+def test_wrap_01_cache_defaults_to_xdg_cache_home(
+    tmp_path, catalog_path, manager, monkeypatch
+):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+
+    build_mcp_server(tmp_path / "backends.json", catalog_path, sandbox=_unisolated())
+
+    assert _generated_keys(tmp_path / "xdg") == [
+        wrapper_key(catalog_path.read_bytes(), frozenset())
+    ]
+
+
+def test_wrap_01_cache_falls_back_to_home_cache(
+    tmp_path, catalog_path, manager, monkeypatch
+):
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    build_mcp_server(tmp_path / "backends.json", catalog_path, sandbox=_unisolated())
+
+    assert _generated_keys(tmp_path / "home" / ".cache") == [
+        wrapper_key(catalog_path.read_bytes(), frozenset())
+    ]

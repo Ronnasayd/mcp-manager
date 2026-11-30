@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import replace
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ from mcp.types import CallToolResult  # noqa: TC002
 
 from src.backends.connection_manager import ConnectionManager
 from src.catalog.builder import build_catalog, resolve_config
+from src.catalog.codegen import generate_wrappers
 from src.catalog.schema import BackendsConfig
 from src.sandbox.runner_process import SandboxConfig, resolve_isolation
 from src.tools.call_tool import call_tool as _call
@@ -33,6 +35,17 @@ LOG_FORMAT = (
 )
 
 SANDBOX_MODES = ("bwrap", "none")
+BASE_INSTRUCTIONS = (
+    "This is an MCP proxy server. Use search_tools to discover available "
+    "tools, get_tool_schema to retrieve their input schemas, and call_tool "
+    "to execute them. "
+    "Use list_servers to see all available backends."
+)
+EXECUTE_CODE_INSTRUCTIONS = (
+    "Use execute_code for tasks with several tool calls or large intermediate "
+    "results: it runs Python code that calls backend tools with "
+    "`from mcp_bridge import call_mcp_tool` and returns only what the code prints."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +71,61 @@ def _load_manager(config_path: Path) -> ConnectionManager:
     return manager
 
 
+def _default_cache_root() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+
+
+def _prepare_execute_code(
+    manager: ConnectionManager,
+    catalog_path: Path,
+    sandbox: SandboxConfig,
+    cache_root: Path,
+) -> tuple[SandboxConfig, str]:
+    """Log the execute_code setup and generate the typed wrappers.
+
+    Args:
+        manager: Connection manager whose server ids are checked.
+        catalog_path: Tool catalog the wrappers are generated from.
+        sandbox: Sandbox settings resolved at startup.
+        cache_root: Cache base for the generated wrappers.
+
+    Returns:
+        tuple[SandboxConfig, str]: The settings with the generated directory,
+        and the instructions paragraph for execute_code.
+    """
+    configured = set(manager.server_ids())
+    for unknown in sorted(sandbox.denied - configured):
+        logger.warning('"--exec-deny names an unknown server id: %s"', unknown)
+    instructions = EXECUTE_CODE_INSTRUCTIONS
+    try:
+        generated = generate_wrappers(catalog_path, sandbox.denied, cache_root)
+    except (OSError, ValueError) as exc:
+        logger.error(
+            '"typed wrapper generation failed, execute_code offers only '
+            'call_mcp_tool: %s"',
+            exc,
+        )
+    else:
+        sandbox = replace(sandbox, generated_dir=generated)
+        instructions += (
+            " Typed wrappers: `from servers import <server>`, then call "
+            "`<server>.<tool>(**arguments)` with keyword arguments; the modules "
+            f"are in {generated / 'servers'}."
+        )
+    callable_ids = ", ".join(sorted(configured - sandbox.denied))
+    logger.info('"execute_code can call servers: %s"', callable_ids)
+    if sandbox.mode == "bwrap" and not sandbox.isolated:
+        logger.warning('"bwrap not available: execute_code runs WITHOUT isolation"')
+    return sandbox, instructions
+
+
 def _register_execute_code(
     mcp: FastMCP,
     manager: ConnectionManager,
     catalog_path: Path,
     sandbox: SandboxConfig,
 ) -> None:
-    """Log the execute_code setup and register the tool.
+    """Register the execute_code tool.
 
     Args:
         mcp: Server to register the tool on.
@@ -72,13 +133,6 @@ def _register_execute_code(
         catalog_path: Tool catalog used by the bridge.
         sandbox: Sandbox settings for every run.
     """
-    if sandbox.mode == "bwrap" and not sandbox.isolated:
-        logger.warning('"bwrap not available: execute_code runs WITHOUT isolation"')
-    configured = set(manager.server_ids())
-    for unknown in sorted(sandbox.denied - configured):
-        logger.warning('"--exec-deny names an unknown server id: %s"', unknown)
-    callable_ids = ", ".join(sorted(configured - sandbox.denied))
-    logger.info('"execute_code can call servers: %s"', callable_ids)
 
     @mcp.tool()
     async def execute_code(code: str, timeout_s: int | None = None) -> CallToolResult:
@@ -105,6 +159,7 @@ def build_mcp_server(
     catalog_path: Path,
     transport: str = "stdio",
     sandbox: SandboxConfig | None = None,
+    cache_root: Path | None = None,
 ) -> tuple[FastMCP, ConnectionManager]:
     """Build and return a configured FastMCP server instance.
 
@@ -113,21 +168,23 @@ def build_mcp_server(
         catalog_path: Path to the tool catalog.
         transport: "stdio" or "sse"; execute_code is registered only for stdio.
         sandbox: execute_code settings; None registers no execute_code.
+        cache_root: Cache base for typed wrappers; defaults to
+            `$XDG_CACHE_HOME` or `~/.cache`.
 
     Returns:
         tuple[FastMCP, ConnectionManager]: The server and its backend manager.
     """
     manager = _load_manager(config_path)
 
-    mcp = FastMCP(
-        name="mcp-proxy",
-        instructions=(
-            "This is an MCP proxy server. Use search_tools to discover available "
-            "tools, get_tool_schema to retrieve their input schemas, and call_tool "
-            "to execute them. "
-            "Use list_servers to see all available backends."
-        ),
-    )
+    instructions = BASE_INSTRUCTIONS
+    exec_config: SandboxConfig | None = None
+    if sandbox is not None and transport == "stdio":
+        exec_config, exec_text = _prepare_execute_code(
+            manager, catalog_path, sandbox, cache_root or _default_cache_root()
+        )
+        instructions = f"{instructions} {exec_text}"
+
+    mcp = FastMCP(name="mcp-proxy", instructions=instructions)
 
     # -----------------------------------------------------------------------
     # Tool 1: search_tools
@@ -217,8 +274,8 @@ def build_mcp_server(
         """
         return _get_tools(server, catalog_path=catalog_path)
 
-    if sandbox is not None and transport == "stdio":
-        _register_execute_code(mcp, manager, catalog_path, sandbox)
+    if exec_config is not None:
+        _register_execute_code(mcp, manager, catalog_path, exec_config)
 
     return mcp, manager
 
