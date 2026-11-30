@@ -64,15 +64,23 @@ def build_context(catalog_path: str | None) -> str:
         "# mcp-manager",
         "",
         "mcp-manager is a proxy in front of several MCP backend servers. "
-        "It exposes 4 tools: `list_servers`, `search_tools`, `get_tool_schema`, "
-        "`call_tool`.",
+        "It exposes 6 tools: `list_servers`, `search_tools`, `get_tool_schema`, "
+        "`call_tool`, `get_tools_by_server`, `execute_code`.",
         "",
         "Flow to use any backend tool:",
-        "1. Find the tool: `search_tools` (fuzzy match by keyword) or "
-        "`list_servers` to browse by backend.",
-        "2. Load its schema: `get_tool_schema(server, tool_name)` — ALWAYS do this "
-        "before calling, arguments must match the returned inputSchema.",
+        "1. Find the tool: `search_tools(query, detail=...)` (semantic search; "
+        '`detail` is "name", "summary" (default) or "full"), or `list_servers` '
+        "and `get_tools_by_server(server)` to browse by backend.",
+        '2. Load its schema: `search_tools(..., detail="full")` returns '
+        '`input_schema` and the wrapper `signature`; `detail="full"` replaces '
+        "`get_tool_schema` — `get_tool_schema(server, tool_name)` also works. "
+        "ALWAYS load the schema before calling, arguments must match it.",
         "3. Execute: `call_tool(server, tool_name, arguments)`.",
+        "",
+        "Use `execute_code(code, timeout_s)` (stdio transport only) for tasks with "
+        "several tool calls or large intermediate results: the Python code calls "
+        "tools with `from mcp_bridge import call_mcp_tool` or "
+        "`from servers import <server>`, and only what it prints comes back.",
         "",
         "## Available servers",
         "",
