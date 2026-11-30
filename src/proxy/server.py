@@ -190,18 +190,26 @@ def build_mcp_server(
     # Tool 1: search_tools
     # -----------------------------------------------------------------------
     @mcp.tool()
-    def search_tools(query: str, max_results: int = 10) -> list[dict[str, Any]]:
-        """Search the tool catalog using fuzzy matching.
+    def search_tools(
+        query: str,
+        max_results: int = 10,
+        detail: Literal["name", "summary", "full"] = "summary",
+    ) -> list[dict[str, Any]]:
+        """Search the tool catalog using semantic (vector) search.
 
         Args:
-            query: Search query string (tool name, description keywords, etc.)
+            query: What the tool should do, in natural language or keywords
             max_results: Maximum number of results to return (default: 10)
+            detail: "name" (server, name, key, score), "summary" (adds
+                description; default) or "full" (adds input_schema and the
+                typed wrapper signature, replacing a get_tool_schema call)
 
         Returns:
-            List of matching tools with server, name, description, score, and key
-            fields.
+            List of matching tools with the fields of the chosen detail level.
         """
-        return _search(query, max_results=max_results, catalog_path=catalog_path)
+        return _search(
+            query, max_results=max_results, catalog_path=catalog_path, detail=detail
+        )
 
     # -----------------------------------------------------------------------
     # Tool 2: get_tool_schema

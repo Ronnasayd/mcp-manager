@@ -10,7 +10,9 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 import pytest
 
 from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
+from src.catalog.vector_store import build_index
 from src.proxy.server import build_mcp_server
+from src.tools.search_tools import invalidate_catalog_cache
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -103,3 +105,56 @@ class TestCallToolThroughMcpClient:
         assert description
         assert "elapsed_ms" not in description
         assert "success" not in description
+
+
+async def test_srch_04_invalid_detail_is_error(tmp_path, backend):
+    mcp, _ = build_mcp_server(tmp_path / "backends.json", tmp_path / "c.json")
+
+    async with create_connected_server_and_client_session(mcp) as client:
+        result = await client.call_tool(
+            "search_tools", {"query": "x", "detail": "bogus"}
+        )
+
+    assert result.isError is True
+    text = result.content[0].text if isinstance(result.content[0], TextContent) else ""
+    assert "'name'" in text
+    assert "'summary'" in text
+    assert "'full'" in text
+
+
+async def test_srch_05_description_semantic(tmp_path, backend):
+    mcp, _ = build_mcp_server(tmp_path / "backends.json", tmp_path / "c.json")
+
+    async with create_connected_server_and_client_session(mcp) as client:
+        tools = (await client.list_tools()).tools
+
+    description = next(t.description for t in tools if t.name == "search_tools")
+    assert description
+    assert "semantic" in description
+    assert "fuzzy" not in description
+
+
+async def test_srch_02_name_detail_via_client(tmp_path, backend):
+    tool = CatalogTool(server_id="srv", name="my_tool", description="Fetch records")
+    catalog = Catalog(
+        backends=[CatalogBackend(id="srv", name="srv", type="http", tools=[tool])]
+    )
+    catalog_path = tmp_path / "catalog.json"
+    catalog_path.write_text(catalog.model_dump_json(), encoding="utf-8")
+    build_index(catalog, catalog_path.with_suffix(".db"))
+    mcp, _ = build_mcp_server(tmp_path / "backends.json", catalog_path)
+    invalidate_catalog_cache()
+
+    try:
+        async with create_connected_server_and_client_session(mcp) as client:
+            result = await client.call_tool(
+                "search_tools", {"query": "fetch records", "detail": "name"}
+            )
+    finally:
+        invalidate_catalog_cache()
+
+    assert result.isError is False
+    assert result.structuredContent is not None
+    assert [set(r) for r in result.structuredContent["result"]] == [
+        {"server", "name", "key", "score"}
+    ]
