@@ -272,5 +272,208 @@
       "completedCount": 9,
       "tags": ["call-tool-passthrough"]
     }
+  },
+  "code-execution": {
+    "tasks": [
+      {
+        "id": "1",
+        "title": "Sandbox client module `mcp_bridge`",
+        "description": "`SOCKET_PATH`, `McpToolError`, `call_mcp_tool(server, tool, arguments, *, raw=False)` (one JSON line per connection) and `_convert` (structuredContent → JSON of first text block → joined text → content dicts); standard library only. Also creates `src/sandbox/__init__.py`.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": [],
+        "details": "Where: src/sandbox/mcp_bridge.py\nReuses: wire format from design.md \"Data Models\"; ADR-002\nRequirement: EXEC-08, EXEC-19, EXEC-20, CFG-03\nDone when:\n- [ ] Tests written first and seen failing, then passing: backend isError raises McpToolError with backend text; {\"error\": ...} raises McpToolError with that text; each _convert branch incl. images-only content; raw=True returns dict unchanged\n- [ ] Test parses module imports with ast and asserts each is in sys.stdlib_module_names\n- [ ] Gate check passes: uv run pytest -q tests/unit\n- [ ] Test count: 130 + new tests pass (no silent deletions)\nGate: quick\nCommit: `feat(sandbox): add mcp_bridge client for code execution`",
+        "testStrategy": "unit: backend isError and {\"error\"} raise McpToolError; every _convert branch incl. images-only; raw=True returns dict; ast stdlib-only import check",
+        "subtasks": [],
+        "metadata": {
+          "wave": 1,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T00:22:47.007Z"
+      },
+      {
+        "id": "2",
+        "title": "Bridge server",
+        "description": "`BridgeServer(manager, catalog_path, denied)` with `start(socket_path)` and `close()`; denylist refusal; forwards to `call_tool`; ignores reply errors after the client disconnects.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["1"],
+        "details": "Where: src/sandbox/bridge.py\nReuses: src/tools/call_tool.py:114 (`call_tool`)\nRequirement: EXEC-01, EXEC-12, EXEC-13, EXEC-14, CFG-02\nDone when:\n- [ ] Tests use a real Unix socket in tmp_path and an AsyncMock manager, as tests/integration/test_proxy_e2e.py does, driven with mcp_bridge.call_mcp_tool\n- [ ] Unknown tool and invalid arguments return the existing call_tool texts to the client\n- [ ] Gate check passes: uv run pytest -q tests/unit\n- [ ] Test count: previous + new tests pass\nGate: quick\nCommit: `feat(sandbox): add unix-socket bridge server`",
+        "testStrategy": "unit: real Unix socket in tmp_path, AsyncMock manager; forwards to call_tool; denylist refusal; unknown tool and invalid args texts; disconnect before reply ignored",
+        "subtasks": [],
+        "metadata": {
+          "wave": 2,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T00:22:47.530Z"
+      },
+      {
+        "id": "3",
+        "title": "Unisolated process runner",
+        "description": "`run_code(...) -> RunOutcome`, `build_command` (unisolated branch) and the `runner.py` entry script: per-run temp dir with `code.py` and `bridge.sock`, `sys.executable -I runner.py`, minimal `env=`, `RLIMIT_AS` set by the runner, new session, timeout kill with 2 s drain, output budget with stderr reserve, cleanup.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["2"],
+        "details": "Where: src/sandbox/runner_process.py (with its entry script src/sandbox/runner.py; kept together, script has no other caller)\nReuses: BridgeServer (T2)\nRequirement: EXEC-05, EXEC-06, EXEC-21, SBX-03, SBX-04, SBX-10\nDone when:\n- [ ] Integration tests run real subprocesses: sleeping run killed at timeout with earlier output kept; 30,000 printed chars keep 20,000 and report 10,000 omitted; 30,000 stdout chars plus exception keep traceback; grandchild calling os.setsid() and sleeping returns within timeout + 3 s; run dir gone after run; 2 GiB allocation raises MemoryError; parent env var absent in run\n- [ ] Gate check passes: uv run pytest -q\n- [ ] Test count: previous + new tests pass\nGate: full\nCommit: `feat(sandbox): run code in a bounded subprocess`",
+        "testStrategy": "integration: real subprocesses; timeout kill keeps output; output budget 20,000 + omitted line; traceback kept; setsid grandchild within timeout + 3 s; run dir removed; 2 GiB MemoryError; minimal env",
+        "subtasks": [],
+        "metadata": {
+          "wave": 3,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T00:22:48.081Z"
+      },
+      {
+        "id": "4",
+        "title": "`execute_code` tool function",
+        "description": "`execute_code(code, timeout_s, config, manager, catalog_path) -> CallToolResult`: `timeout_s` validation, default and clamp, output formatting (warning line, stdout, `--- stderr ---`, truncation line), effective timeout in the timeout text, `isError` rules.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["3"],
+        "details": "Where: src/tools/execute_code.py\nReuses: _error_result shape from src/tools/call_tool.py:76\nRequirement: EXEC-02, EXEC-04, EXEC-07, EXEC-11, EXEC-16, EXEC-17, SBX-07\nDone when:\n- [ ] Unit tests stub run_code with fixed RunOutcome values and assert exact result text and isError per branch, and the timeout passed to run_code (None → 60, 900 → 300); MCP client test (in T5's file) asserts 60 reaches run_code\n- [ ] Gate check passes: uv run pytest -q tests/unit\n- [ ] Test count: previous + new tests pass\nGate: quick\nCommit: `feat(tools): add execute_code tool function`",
+        "testStrategy": "unit: run_code stubbed with fixed RunOutcome; exact text and isError per branch; timeout None → 60, 900 → 300",
+        "subtasks": [],
+        "metadata": {
+          "wave": 4,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T00:22:48.670Z"
+      },
+      {
+        "id": "5",
+        "title": "Server wiring for `execute_code`",
+        "description": "`--sandbox` / `MCP_PROXY_SANDBOX` (with env validation) and `--exec-deny` / `MCP_PROXY_EXEC_DENY` (split, strip, drop empty) in `main()`; `build_mcp_server(..., transport, sandbox, cache_root)` registers `execute_code` only for `stdio` with a config, through `_register_execute_code`; logs unknown deny ids (WARNING) and callable servers (INFO).",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["4"],
+        "details": "Where: src/proxy/server.py\nReuses: argparse + env pattern at src/proxy/server.py:176-204; ConnectionManager.server_ids() at src/backends/connection_manager.py:346\nRequirement: EXEC-03, EXEC-09, EXEC-10, EXEC-18, EXEC-22, CFG-01, CFG-04, CFG-05, CFG-06, CFG-07, SBX-08, SBX-13\nDone when:\n- [ ] Integration tests use in-memory MCP client session against build_mcp_server with AsyncMock manager whose backend result is large text; execute_code result contains only printed length (EXEC-03)\n- [ ] list_tools shows execute_code for stdio with config, not for sse, not without config; five existing tools always listed and return previous fields\n- [ ] main() tests (argv + monkeypatched env): CLI beats env for both options; MCP_PROXY_SANDBOX=docker exits 1 with SBX-13 message; \" a , ,b \" parses to {\"a\", \"b\"}\n- [ ] Gate check passes: uv run pytest -q\n- [ ] Build gate passes (phase end)\nGate: build\nCommit: `feat(proxy): register execute_code with sandbox and denylist options`",
+        "testStrategy": "integration: in-memory MCP client vs build_mcp_server with AsyncMock; printed-length-only result; list_tools per transport and config; main() argv/env precedence; docker value exits 1; denylist parsing",
+        "subtasks": [],
+        "metadata": {
+          "wave": 5,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T00:22:49.199Z"
+      },
+      {
+        "id": "6",
+        "title": "`bwrap` isolation and fallback",
+        "description": "`resolve_isolation(mode)` with the self-test, and the isolated branch of `build_command` with the bwrap arguments from design.md (`--clearenv` + minimal env, `--tmpfs /run`, `$XDG_RUNTIME_DIR` mask, `$HOME` tmpfs remounted read-only, run dir on `/tmp`, `realpath` interpreter and base prefix, in-sandbox socket and code paths); fallback warning at startup and per result.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["5"],
+        "details": "Where: src/sandbox/runner_process.py (modify)\nReuses: probe arguments recorded in design.md\nRequirement: EXEC-15, SBX-01, SBX-02, SBX-04, SBX-05, SBX-06, SBX-09, SBX-10, SBX-11, SBX-12\nDone when:\n- [ ] tests/integration/test_bwrap_isolation.py, each test with pytest.mark.skipif(shutil.which(\"bwrap\") is None, ...): TCP connect fails; host socket confirmed connectable on host is unreachable inside (skip when none exists); no socket under /run, $XDG_RUNTIME_DIR or /tmp other than /tmp/bridge.sock; write to /etc and $HOME fail; write to /tmp succeeds; $HOME lists only bound paths; parent env var absent from os.environ, /proc/1/environ and every readable /proc/*/environ; MemoryError at 2 GiB; two concurrent runs cannot see each other's /tmp; command starts with absolute bwrap path from shutil.which and uses realpath(sys.executable) -I; self-test uses same argv[0] and env\n- [ ] Fallback tests run on every host (in tests/integration/test_execute_code_mcp_client.py): shutil.which monkeypatched to None and self-test monkeypatched to fail each give startup WARNING text and per-result warning line\n- [ ] Gate check passes: uv run pytest -q\n- [ ] Build gate passes (phase end)\nGate: build\nCommit: `feat(sandbox): isolate code with bwrap and warn on fallback`",
+        "testStrategy": "integration: skipif bwrap missing; no TCP; no host sockets; /etc and $HOME unwritable; /tmp writable; env absent incl. /proc/*/environ; 2 GiB MemoryError; concurrent /tmp isolation; command argv. Fallback tests run on every host via monkeypatch",
+        "subtasks": [],
+        "metadata": {
+          "wave": 6,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T00:22:49.743Z"
+      },
+      {
+        "id": "7",
+        "title": "Wrapper rendering",
+        "description": "`to_identifier`, `render_signature`, `render_module` for one `CatalogTool`, with the JSON-type mapping, `_`-prefixed locals and collision suffixes from design.md.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["6"],
+        "details": "Where: src/catalog/codegen.py\nReuses: src/catalog/schema.py:76 (`CatalogTool`)\nRequirement: WRAP-03, WRAP-04, WRAP-05, WRAP-12\nDone when:\n- [ ] Unit tests: keyword-only required/optional parameters, docstring, None arguments omitted with original names, list-items → list_items, class → class_, 3d-view → _3d_view, a-b and a_b in one server → a_b and a_b_2 with a WARNING, a property named arguments does not break the call; rendered module compiles\n- [ ] Gate check passes: uv run pytest -q tests/unit\n- [ ] Test count: previous + new tests pass\nGate: quick\nCommit: `feat(catalog): render typed tool wrappers`",
+        "testStrategy": "unit: keyword-only params; docstring; None omitted; list-items, class, 3d-view identifiers; a-b/a_b collision → a_b_2 with WARNING; property named arguments; module compiles",
+        "subtasks": [],
+        "metadata": {
+          "wave": 7,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T01:00:15.875Z"
+      },
+      {
+        "id": "8",
+        "title": "Wrapper generation into the cache",
+        "description": "`wrapper_key` and `generate_wrappers(catalog_path, denied, cache_root) -> Path`: key from catalog bytes, sorted denylist and `CODEGEN_VERSION`; `servers/` package tree; skip when present; no modules for denied servers; temp sibling + rename.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["7"],
+        "details": "Where: src/catalog/codegen.py (modify)\nReuses: src/catalog/schema.py:112 (`Catalog.model_validate_json` on the hashed bytes)\nRequirement: WRAP-01, WRAP-02, WRAP-06, WRAP-10, WRAP-11\nDone when:\n- [ ] Unit tests in tmp_path: expected paths exist; second call writes nothing (mtime unchanged); denied server has no directory; changing denylist, catalog bytes, or CODEGEN_VERSION (monkeypatched) gives new key directory and keeps old one, new directory's module set matches new catalog; pre-existing target makes call discard its temp directory and return existing path; no *.tmp* sibling remains\n- [ ] Gate check passes: uv run pytest -q tests/unit\n- [ ] Test count: previous + new tests pass\nGate: quick\nCommit: `feat(catalog): generate wrapper package per catalog key`",
+        "testStrategy": "unit in tmp_path: expected paths; second call no writes (mtime); denied server has no dir; new key on denylist/catalog/CODEGEN_VERSION change keeps old; pre-existing target wins; no *.tmp* left",
+        "subtasks": [],
+        "metadata": {
+          "wave": 8,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T01:00:16.410Z"
+      },
+      {
+        "id": "9",
+        "title": "Wrappers on the run import path and in the instructions",
+        "description": "`_register_execute_code` calls `generate_wrappers` at startup, passes the directory to the runner import path and the bwrap read-only binds, adds the `execute_code` paragraph with the path to the instructions, and falls back to the generic call when generation fails.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["8"],
+        "details": "Where: src/proxy/server.py (modify)\nReuses: _register_execute_code (T5)\nRequirement: WRAP-07, WRAP-08, WRAP-09\nDone when:\n- [ ] Integration test: code `from servers import server_a; print(server_a.search_records(query=\"x\"))` reaches the mock manager with {\"query\": \"x\"}\n- [ ] Integration test: initialize result instructions contain execute_code and the generated path\n- [ ] Integration test: missing catalog file and read-only cache_root each log an ERROR, keep execute_code registered, and leave the path out of the instructions\n- [ ] Gate check passes: uv run pytest -q\n- [ ] Build gate passes (phase end)\nGate: build\nCommit: `feat(proxy): expose generated wrappers to execute_code`",
+        "testStrategy": "integration: from servers import server_a call reaches mock manager with {\"query\": \"x\"}; instructions contain execute_code and path; missing catalog and read-only cache log ERROR, keep execute_code, omit path",
+        "subtasks": [],
+        "metadata": {
+          "wave": 9,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T01:00:16.976Z"
+      },
+      {
+        "id": "10",
+        "title": "`detail` parameter in `search_tools`",
+        "description": "`detail: Literal[\"name\", \"summary\", \"full\"] = \"summary\"` in `search_tools` and in the FastMCP wrapper; `full` adds `input_schema` and `signature`; tool description says semantic (vector) search.",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["9"],
+        "details": "Where: src/tools/search_tools.py (and its FastMCP wrapper in src/proxy/server.py; the wrapper only forwards the new parameter, so one change spans both)\nReuses: render_signature (T7)\nRequirement: SRCH-01, SRCH-02, SRCH-03, SRCH-04, SRCH-05\nDone when:\n- [ ] Unit tests: field set per level; default equals current output\n- [ ] Integration test in tests/integration/test_call_tool_mcp_client.py: detail=\"bogus\" through MCP client gives isError: true with text listing name, summary, full; listed tool description contains semantic and not fuzzy\n- [ ] Existing tests/unit/test_search_tools.py tests pass unchanged\n- [ ] Gate check passes: uv run pytest -q\nGate: full\nCommit: `feat(search): add detail levels to search_tools`",
+        "testStrategy": "unit: field set per level; default unchanged. integration: detail=\"bogus\" isError true listing name/summary/full; description has semantic, not fuzzy; existing tests unchanged",
+        "subtasks": [],
+        "metadata": {
+          "wave": 10,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T01:00:17.513Z"
+      },
+      {
+        "id": "12",
+        "title": "Session hook text",
+        "description": "`build_context` lists the six tools, describes semantic search with `detail`, says `detail=\"full\"` replaces `get_tool_schema`, and says when to use `execute_code` (stdio only).",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["10"],
+        "details": "Where: src/hooks/mcp_manager_context.py\nReuses: existing build_context at src/hooks/mcp_manager_context.py:54\nRequirement: HOOK-01\nDone when:\n- [ ] Unit test: output contains the six tool names, detail=\"full\", and the execute_code guidance; existing hook tests pass\n- [ ] Gate check passes: uv run pytest -q tests/unit\nGate: quick\nCommit: `docs(hook): describe execute_code and search detail in session context`",
+        "testStrategy": "unit: output has six tool names, detail=\"full\", execute_code guidance; existing hook tests pass",
+        "subtasks": [],
+        "metadata": {
+          "wave": 11,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T01:00:18.024Z"
+      },
+      {
+        "id": "11",
+        "title": "Documentation",
+        "description": "README section for `execute_code` (arguments, denylist, `bwrap` requirement and fallback warning, standard-library-only code in isolated mode, SSE behaviour); proposal aligned with the spec (Files Affected, keyword-only wrapper example that omits `None` arguments).",
+        "status": "done",
+        "priority": "high",
+        "dependencies": ["12"],
+        "details": "Where: README.md and docs/agents/specs/29-11-2026-code-execution-with-mcp.md\nReuses: proposal sections 5-6\nRequirement: none (docs must match code, AGENTS.md)\nDone when:\n- [ ] Every CLI argument and env variable in src/proxy/server.py is documented\n- [ ] Build gate passes\nGate: build\nCommit: `docs: document execute_code and sandbox options`",
+        "testStrategy": "none",
+        "subtasks": [],
+        "metadata": {
+          "wave": 12,
+          "onCriticalPath": true
+        },
+        "updatedAt": "2026-11-30T01:00:18.609Z"
+      }
+    ],
+    "metadata": {
+      "version": "1.0.0",
+      "lastModified": "2026-11-30T01:00:18.609Z",
+      "taskCount": 12,
+      "completedCount": 12,
+      "tags": ["code-execution"]
+    }
   }
 }

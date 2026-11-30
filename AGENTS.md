@@ -3,7 +3,7 @@
 
 ## Mandatory rules — always follow
 
-- User question → interactive tool, never plain text. Claude: `AskUserQuestion`. Many questions: `grilling` skill.
+- User question → interactive tool, never plain text. Claude: `AskUserQuestion`. Many questions: `grilling` skill. Rule = HOW to ask; WHEN to ask = harness posture. Every needed question (incl. a BLOCKED `NEED` requiring user decision) → `AskUserQuestion`.
 
 - `AskUserQuestion` must be fully contextualized, never terse. Question body: explain _why_ asked (what found in code, what trade-off) before choice. Option `description`: what picking it does/causes — not label restated. No truncated question/option text; full explanation every time.
 
@@ -21,29 +21,29 @@
 
 - TDD mandatory when repo already has tests (suite/framework present): failing test first (Red), minimal code to pass (Green), then refactor. Small loops only, no big unverified blocks. No test setup in repo → don't impose one unprompted.
 
+- Mutation testing mandatory when repo already has tests and code modified: mutate only changed lines/hunks, run suite, surviving mutant → add/strengthen test until killed. Repo has mutation lib/framework → use it. None → mutate independently (manual edits or ad-hoc tool), revert every mutant after. Report killed/survived counts as evidence.
+
+- Impact analysis on every file change: map inbound deps (inputs, params, consumed contracts) + outbound (outputs, returns, events, side effects, exposed contracts). Search project-wide (text + semantic) for every reference to changed file/functions/classes/interfaces/behaviors. Verify dependents keep contract/behavior compat; contract changed on purpose → fix every impacted site. Relevant change (esp. feat/fix) → find + update docs referencing changed file/feature/module; docs must match code. Goal: no inconsistency, regression, broken contract, stale reference, divergent docs.
+
 - Evidence over trust: before human review, give proof change works — passing test logs, screenshots/recordings of E2E or visual tests. No "should work" claims.
 
 - Vertical slices only: thin end-to-end slices (tracer bullets) through all layers, not horizontal layers (all DB, then all API, then all UI). Each slice tested and validated before next.
+
+- Simplicity proportional to problem: minimum abstractions, deps, components, rules that solve the need. No accidental complexity, premature generalization, duplication, unneeded mechanisms. Never oversimplify problems that need structure: keep essential complexity, organize it clear, cohesive, consistent. Every architectural decision/abstraction needs concrete justification. Prioritize readability, maintainability, low coupling, high cohesion, existing contracts/behaviors. Goal not smallest code: clearest, most robust, efficient solution, complexity strictly justified by problem.
 
 - Task done (testing, execution, build) → kill all background processes/servers started, delete temp dirs generated.
 
 - Anytime: evaluate what worth saving as permanent memory. Save only what next session needs and can't rediscover from code, Git, or CLAUDE.md — _reason_ behind decision, non-obvious invariant, user preference. Already in repo or only relevant to this conversation → don't save. Persist via `ai-memory-durable-pages` skill.
 
-- Permanent memory scope: generic info (tool/CLI/MCP/library behavior, shared hooks, machine setup, user preferences, anything useful in another project) → save in `_global` (`memory_write_page` with `scope: "global"`). Project pages hold only what is specific to that project (its code, domain, decisions, config). Mixed content → split: generic part in `_global`, specific part in project. Before writing, search `_global` and update the existing page, never duplicate per project.
+- Permanent memory scope: generic info → save in `_global` (`memory_write_page` with `scope: "global"`). Project pages hold only what is specific to that project. Mixed content → split: generic part in `_global`, specific part in project. Before writing, search `_global` and update the existing page, never duplicate per project.
 
-- Domain vocabulary: `GLOSSARY.md` (or `GLOSSARY-MAP.md`) exists → read before naming things, use its terms exactly. Term resolved/changed with user, or term conflicts with glossary → update via `domain-modeling` skill. No glossary yet → create it only once first term agreed with user, never from agent inference alone. Glossary holds terms only; reasons/gotchas go to ai-memory, not glossary.
+- Domain vocabulary: `GLOSSARY.md` (or `GLOSSARY-MAP.md`) exists → read before naming things, use its terms exactly. Term resolved/changed with user, or term conflicts with glossary → update via `domain-modeling` skill. No glossary yet → create it only once first term agreed with user, never from agent inference alone. Glossary holds terms only.
 
-- Self-contained task (no dependency on history, clear input, concise output, intermediate work not required in the main conversation) → use a sub-agent.
+- Self-contained task (no dependency on history, clear input, concise output, intermediate work not required in the main conversation) → use a sub-agent. Standing user authorization to spawn, only when these criteria met; goal: keep main context small.
 
-## Autonomous mode (`AIPP_AUTONOMOUS=1`)
+- Output style by consumer. Consumer = agent (prompts, skills, instructions, agent-facing files, sub-agent briefs, reasoning) → maximally compact, ultracave style: keep core idea, cut everything else. Consumer = human/user → maximally descriptive and clear, technical language per STE100 (`ste` skill).
 
-`AIPP_AUTONOMOUS=1` (exactly `1`; any other value or unset = interactive, rules above apply) means headless/cloud run, no human attached → these override the rules above:
-
-- Never ask the user (`AskUserQuestion`, `grilling`, plain-text questions). Ambiguity → pick the most reasonable default, state the assumption in one line, continue.
-- Task request = authorization to change code. No waiting for approval.
-- Skills with human approval gates (spec approval, plan review) → write the draft, treat it as approved, record "auto-approved, autonomous mode" in it.
-- Deliver via a feature branch + pull request; the PR is the human review point. Never push to protected branches (`protect_branches.py` still denies it).
-- Truly blocked (missing credential, unreachable service) → stop and report with `BLOCKED / TRIED / NEED`, do not loop.
+- Plugin scope: caveman → agent-facing text only, never user replies. ponytail → production code size only; never reduces TDD, mutation testing, or mandatory lint fixes.
 
 ## Mandatory rules — hallucination protection
 
