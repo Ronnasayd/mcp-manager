@@ -604,3 +604,25 @@ def test_wrap_01_cache_falls_back_to_home_cache(
     assert _generated_keys(tmp_path / "home" / ".cache") == [
         wrapper_key(catalog_path.read_bytes(), frozenset())
     ]
+
+
+async def _execute_code_description(mcp: FastMCP) -> str:
+    async with create_connected_server_and_client_session(mcp) as client:
+        tools = (await client.list_tools()).tools
+    return next(t.description or "" for t in tools if t.name == "execute_code")
+
+
+@pytest.mark.parametrize(("isolated", "warned"), [(False, True), (True, False)])
+async def test_description_warns_when_runs_are_unisolated(
+    tmp_path, catalog_path, manager, isolated, warned
+):
+    sandbox = SandboxConfig(
+        mode="bwrap", denied=frozenset(), generated_dir=None, isolated=isolated
+    )
+
+    description = await _execute_code_description(
+        _build(tmp_path, catalog_path, sandbox=sandbox)
+    )
+
+    assert description.startswith(execute_code_module.UNISOLATED_DESCRIPTION) is warned
+    assert "Run Python code that calls backend tools" in description

@@ -23,6 +23,7 @@ from src.catalog.codegen import generate_wrappers
 from src.catalog.schema import BackendsConfig
 from src.sandbox.runner_process import SandboxConfig, resolve_isolation
 from src.tools.call_tool import call_tool as _call
+from src.tools.execute_code import UNISOLATED_DESCRIPTION
 from src.tools.execute_code import execute_code as _execute
 from src.tools.get_tool_schema import get_tool_schema as _get_schema
 from src.tools.get_tools_by_server import get_tools_by_server as _get_tools
@@ -134,7 +135,6 @@ def _register_execute_code(
         sandbox: Sandbox settings for every run.
     """
 
-    @mcp.tool()
     async def execute_code(code: str, timeout_s: int | None = None) -> CallToolResult:
         """Run Python code that calls backend tools; only printed output returns.
 
@@ -152,6 +152,14 @@ def _register_execute_code(
             line; isError=true on an exception, non-zero exit or timeout.
         """
         return await _execute(code, timeout_s, sandbox, manager, catalog_path)
+
+    # why: the model must know before it writes code that runs unisolated.
+    description = (
+        None
+        if sandbox.isolated
+        else f"{UNISOLATED_DESCRIPTION}\n\n{execute_code.__doc__}"
+    )
+    mcp.tool(description=description)(execute_code)
 
 
 def build_mcp_server(

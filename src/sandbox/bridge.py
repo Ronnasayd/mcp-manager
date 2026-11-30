@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# why: tool arguments can be large; asyncio's 64 KiB default rejects them.
+REQUEST_LIMIT = 16 * 1024 * 1024
+
 
 class BridgeServer:
     """Serve one JSON request per connection for a single run."""
@@ -45,7 +48,7 @@ class BridgeServer:
             socket_path: Filesystem path of the socket to create.
         """
         self._server = await asyncio.start_unix_server(
-            self._handle, path=str(socket_path)
+            self._handle, path=str(socket_path), limit=REQUEST_LIMIT
         )
 
     async def close(self) -> None:
@@ -68,14 +71,23 @@ class BridgeServer:
             "result": result.model_dump(mode="json", by_alias=True, exclude_none=True)
         }
 
+    async def _reply(self, reader: asyncio.StreamReader) -> dict[str, Any] | None:
+        try:
+            line = await reader.readline()
+            if not line:
+                return None
+            return await self._answer(json.loads(line))
+        except (ValueError, KeyError, TypeError) as exc:
+            # why: an over-limit or malformed line must reach the client as an error.
+            return {"error": f"Invalid bridge request: {exc}"}
+
     async def _handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
-            line = await reader.readline()
-            if not line:
+            reply = await self._reply(reader)
+            if reply is None:
                 return
-            reply = await self._answer(json.loads(line))
             writer.write(json.dumps(reply).encode() + b"\n")
             await writer.drain()
         except (ConnectionResetError, BrokenPipeError):

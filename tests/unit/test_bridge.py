@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.sandbox import bridge as bridge_module
 from src.sandbox import mcp_bridge
 from src.sandbox.bridge import BridgeServer
 from src.sandbox.mcp_bridge import McpToolError, call_mcp_tool
@@ -210,3 +211,63 @@ async def test_result_reaches_code_with_meta_key(bridge, manager):
     )
 
     assert result == {**ROWS, "_meta": {"trace": "t1"}, "isError": False}
+
+
+async def test_bridge_accepts_request_above_default_line_limit(bridge, manager):
+    query = "a" * 200_000
+
+    result = await _call("server_a", "search_records", {"query": query})
+
+    assert result == {"rows": [1]}
+    manager.call_tool.assert_awaited_once_with(
+        "server_a", "search_records", {"query": query}
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (b"not json\n", "Invalid bridge request: "),
+        (b'{"server": "server_a"}\n', "Invalid bridge request: 'tool'"),
+        (b"1\n", "Invalid bridge request: 'int' object is not subscriptable"),
+    ],
+)
+async def test_bridge_replies_error_to_malformed_request(
+    bridge: BridgeServer, manager: MagicMock, tmp_path: Path, line: bytes, expected: str
+) -> None:
+    def roundtrip() -> dict[str, Any]:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(tmp_path / "bridge.sock"))
+            client.sendall(line)
+            return json.loads(client.makefile("rb").readline())
+
+    reply = await asyncio.to_thread(roundtrip)
+
+    assert reply["error"].startswith(expected)
+    manager.call_tool.assert_not_awaited()
+
+
+async def test_bridge_replies_error_to_request_over_limit(
+    tmp_path, manager, catalog_path, monkeypatch
+):
+    monkeypatch.setattr(bridge_module, "REQUEST_LIMIT", 1024)
+    monkeypatch.setattr(mcp_bridge, "SOCKET_PATH", str(tmp_path / "bridge.sock"))
+    server = await _start(tmp_path, manager, catalog_path)
+    try:
+        with pytest.raises(McpToolError) as exc_info:
+            await _call("server_a", "search_records", {"query": "a" * 2048})
+    finally:
+        await server.close()
+
+    assert str(exc_info.value).startswith("Invalid bridge request: ")
+    manager.call_tool.assert_not_awaited()
+
+
+async def test_bridge_sends_nothing_for_empty_request(bridge, tmp_path):
+    def roundtrip() -> bytes:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(tmp_path / "bridge.sock"))
+            client.shutdown(socket.SHUT_WR)
+            return client.makefile("rb").read()
+
+    assert await asyncio.to_thread(roundtrip) == b""

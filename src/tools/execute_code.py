@@ -19,6 +19,10 @@ DEFAULT_TIMEOUT_S = 60
 MIN_TIMEOUT_S = 1
 MAX_TIMEOUT_S = 300
 UNISOLATED_WARNING = "WARNING: executed without sandbox isolation"
+UNISOLATED_DESCRIPTION = (
+    "WARNING: runs WITHOUT sandbox isolation; code has the proxy user's full "
+    "filesystem and network access."
+)
 STDERR_SEPARATOR = "--- stderr ---"
 
 

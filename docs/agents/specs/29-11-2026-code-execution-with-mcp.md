@@ -121,6 +121,8 @@ backend `CallToolResult` unchanged.
 - The subprocess does not open backend connections. Each call opens one connection to a Unix
   socket in the run directory, sends one JSON line (`{"server", "tool", "arguments"}`) and blocks
   until the one-line response (`{"result": ...}` or `{"error": ...}`) arrives.
+- A request line can be up to 16 MiB. A line that is longer, is not valid JSON, or lacks a field
+  gets `{"error": "Invalid bridge request: ..."}`.
 - The parent rejects requests for servers that are in `--exec-deny`.
 - The parent sends each accepted request to the existing `call_tool` function. Validation,
   catalog lookup, connection reuse and idle cleanup stay in one place.
@@ -225,7 +227,8 @@ Linux,
 environment only), at the user's own risk. The server logs
 `bwrap not available: execute_code runs WITHOUT isolation` at startup and prefixes each result
 with `WARNING: executed without sandbox isolation`. `--sandbox none` gives the same per-result
-prefix. Isolation backends other than `bwrap` are out of
+prefix. In both cases the `execute_code` tool description starts with a warning that the code has
+full filesystem and network access. Isolation backends other than `bwrap` are out of
 scope.
 
 What the sandbox does not protect: the bridge can reach backends that run code or commands

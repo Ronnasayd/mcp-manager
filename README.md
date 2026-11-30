@@ -397,7 +397,8 @@ self-test fails, or the OS is not Linux, the server logs
 `bwrap not available: execute_code runs WITHOUT isolation` and runs the code as a plain
 subprocess (timeout, memory limit and minimal environment only). Each result then starts with
 `WARNING: executed without sandbox isolation`. `--sandbox none` turns isolation off on purpose
-and gives the same warning line in each result.
+and gives the same warning line in each result. In both cases the `execute_code` tool description
+starts with a warning that the code has full filesystem and network access.
 
 ---
 
