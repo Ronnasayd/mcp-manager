@@ -1,4 +1,5 @@
 import json
+import re
 
 from src.hooks.mcp_manager_context import SERVER_DESCRIPTIONS, build_context
 
@@ -27,3 +28,24 @@ def test_every_cataloged_server_has_description():
         ids = {b["id"] for b in json.load(f)["backends"]}
 
     assert ids <= SERVER_DESCRIPTIONS.keys()
+
+
+def test_hook_01_describes_six_tools_and_execute_code():
+    out = build_context(None)
+
+    assert {
+        "list_servers",
+        "search_tools",
+        "get_tool_schema",
+        "call_tool",
+        "get_tools_by_server",
+        "execute_code",
+    } <= set(re.findall(r"`(\w+)`", out))
+    assert "6 tools" in out
+    assert "semantic" in out
+    assert "fuzzy" not in out
+    assert 'detail="full"' in out
+    assert '`detail` is "name", "summary" (default) or "full"' in out
+    assert 'detail="full"` replaces `get_tool_schema`' in out
+    assert "several tool calls or large intermediate results" in out
+    assert "stdio" in out
