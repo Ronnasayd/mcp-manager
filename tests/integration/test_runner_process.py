@@ -15,8 +15,10 @@ import pytest
 
 from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 from src.sandbox.runner_process import (
+    OUTPUT_BUDGET,
     RunOutcome,
     SandboxConfig,
+    _PipeReader,
     _run_process,
     run_code,
 )
@@ -129,6 +131,73 @@ async def test_exec_06_output_budget_keeps_stderr_tail(manager, catalog_path):
     assert outcome.stderr.endswith("ValueError: the end\n")
     assert len(outcome.stdout) + len(outcome.stderr) == 20000
     assert outcome.omitted == 30000 + len(outcome.stderr) - 20000
+
+
+async def test_pipe_reader_keeps_only_head_within_budget():
+    reader = _PipeReader(keep_tail=False)
+
+    for _ in range(50):
+        reader.data_received(b"x" * 10_000)
+
+    assert reader.text == "x" * OUTPUT_BUDGET
+    assert reader.dropped == 500_000 - OUTPUT_BUDGET
+
+
+async def test_pipe_reader_keeps_only_tail_within_budget():
+    reader = _PipeReader(keep_tail=True)
+
+    for i in range(50):
+        reader.data_received(str(i % 10).encode() * 10_000)
+
+    assert reader.text == "8" * 10_000 + "9" * 10_000
+    assert reader.dropped == 500_000 - OUTPUT_BUDGET
+
+
+async def test_pipe_reader_decodes_char_split_across_chunks():
+    reader = _PipeReader(keep_tail=False)
+    encoded = "é".encode()
+
+    reader.data_received(encoded[:1])
+    reader.data_received(encoded[1:])
+
+    assert reader.text == "é"
+
+
+async def test_pipe_reader_replaces_truncated_char_at_end_of_file():
+    reader = _PipeReader(keep_tail=False)
+
+    reader.data_received("é".encode()[:1])
+    reader.connection_lost(None)
+
+    assert reader.text == "�"
+
+
+async def test_exec_06_stderr_far_above_budget_keeps_tail(manager, catalog_path):
+    outcome = await _run(
+        """
+        import sys
+        sys.stderr.write("e" * 100_000 + "END")
+        """,
+        manager,
+        catalog_path,
+    )
+
+    assert outcome.stderr == "e" * 19997 + "END"
+    assert outcome.omitted == 100_003 - 20000
+
+
+async def test_exec_06_output_far_above_budget_counts_omitted(manager, catalog_path):
+    outcome = await _run(
+        """
+        for _ in range(20):
+            print("x" * 100_000, end="", flush=True)
+        """,
+        manager,
+        catalog_path,
+    )
+
+    assert outcome.stdout == "x" * 20000
+    assert outcome.omitted == 2_000_000 - 20000
 
 
 async def test_exec_06_long_stderr_keeps_last_4000(manager, catalog_path):

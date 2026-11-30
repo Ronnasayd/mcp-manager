@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 from dataclasses import dataclass
 import logging
@@ -174,31 +175,51 @@ def _apply_budget(stdout: str, stderr: str) -> tuple[str, str, int]:
 
 
 class _PipeReader(asyncio.Protocol):
-    """Collect every chunk from a pipe and signal end of file."""
+    """Decode a pipe, keep at most OUTPUT_BUDGET characters, count the rest."""
 
-    def __init__(self) -> None:
-        self.chunks: list[bytes] = []
+    def __init__(self, *, keep_tail: bool) -> None:
+        self.text = ""
+        self.dropped = 0
         self.closed = asyncio.get_running_loop().create_future()
+        self._keep_tail = keep_tail
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def data_received(self, data: bytes) -> None:
-        self.chunks.append(data)
+        self._add(self._decoder.decode(data))
 
     def connection_lost(self, exc: Exception | None) -> None:  # noqa: ARG002
+        self._add(self._decoder.decode(b"", final=True))
         self.closed.set_result(None)
 
-    def text(self) -> str:
-        return b"".join(self.chunks).decode(errors="replace")
+    def _add(self, chunk: str) -> None:
+        # invariant: OUTPUT_BUDGET chars of head (stdout) or tail (stderr) is all
+        # _apply_budget can keep, so a runaway run cannot grow server memory.
+        self.text += chunk
+        excess = len(self.text) - OUTPUT_BUDGET
+        if excess <= 0:
+            return
+        self.dropped += excess
+        self.text = self.text[excess:] if self._keep_tail else self.text[:OUTPUT_BUDGET]
 
 
-async def _read_pipe(fd: int) -> tuple[asyncio.ReadTransport, _PipeReader]:
+async def _read_pipe(
+    fd: int, *, keep_tail: bool
+) -> tuple[asyncio.ReadTransport, _PipeReader]:
     loop = asyncio.get_running_loop()
-    return await loop.connect_read_pipe(_PipeReader, os.fdopen(fd, "rb", 0))
+    return await loop.connect_read_pipe(
+        lambda: _PipeReader(keep_tail=keep_tail), os.fdopen(fd, "rb", 0)
+    )
 
 
-async def _drain(pipes: list[tuple[asyncio.ReadTransport, _PipeReader]]) -> None:
+async def _drain(
+    pipes: list[tuple[asyncio.ReadTransport, _PipeReader]],
+) -> tuple[str, str, int]:
     await asyncio.wait([reader.closed for _, reader in pipes], timeout=DRAIN_LIMIT_S)
     for transport, _ in pipes:
         transport.close()
+    out, err = pipes[0][1], pipes[1][1]
+    stdout, stderr, omitted = _apply_budget(out.text, err.text)
+    return stdout, stderr, omitted + out.dropped + err.dropped
 
 
 async def _run_process(
@@ -223,7 +244,10 @@ async def _run_process(
     finally:
         os.close(out_w)
         os.close(err_w)
-    pipes = [await _read_pipe(out_r), await _read_pipe(err_r)]
+    pipes = [
+        await _read_pipe(out_r, keep_tail=False),
+        await _read_pipe(err_r, keep_tail=True),
+    ]
     timed_out = False
     try:
         await asyncio.wait_for(proc.wait(), timeout_s)
@@ -234,8 +258,7 @@ async def _run_process(
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
     await proc.wait()
-    await _drain(pipes)
-    stdout, stderr, omitted = _apply_budget(pipes[0][1].text(), pipes[1][1].text())
+    stdout, stderr, omitted = await _drain(pipes)
     exit_code = None if timed_out else proc.returncode
     return RunOutcome(stdout, stderr, omitted, exit_code, timed_out)
 
