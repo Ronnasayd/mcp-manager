@@ -22,7 +22,8 @@ from src.catalog.codegen import (
     unique_identifiers,
     wrapper_key,
 )
-from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
+from src.catalog.schema import CatalogTool
+from tests.catalog_helpers import write_catalog
 
 LIST_ITEMS = CatalogTool(
     server_id="server_a",
@@ -230,18 +231,9 @@ def _write_catalog(path: Path, tools: dict[str, list[str]]) -> Path:
     Returns:
         Path: The catalog path.
     """
-    catalog = Catalog(
-        backends=[
-            CatalogBackend(
-                id=server,
-                name=server,
-                type="http",
-                tools=[CatalogTool(server_id=server, name=name) for name in names],
-            )
-            for server, names in tools.items()
-        ]
+    write_catalog(
+        path, {server: [{"name": n} for n in names] for server, names in tools.items()}
     )
-    path.write_text(catalog.model_dump_json(), encoding="utf-8")
     return path
 
 

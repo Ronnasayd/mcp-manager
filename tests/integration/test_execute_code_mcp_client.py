@@ -14,19 +14,21 @@ from mcp.types import TextContent
 import pytest
 
 from src.catalog.codegen import wrapper_key
-from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 from src.catalog.vector_store import build_index
 from src.proxy import server as server_module
 from src.proxy.server import build_mcp_server, main
 from src.sandbox import runner_process
 from src.sandbox.runner_process import RunOutcome, SandboxConfig, resolve_isolation
 from src.tools import execute_code as execute_code_module
+from tests.catalog_helpers import write_catalog
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from mcp.server.fastmcp import FastMCP
     from mcp.types import CallToolResult
+
+    from src.catalog.schema import Catalog
 
 WARNING_LINE = "WARNING: executed without sandbox isolation"
 EXISTING_TOOLS = {
@@ -48,26 +50,19 @@ def _unisolated(denied: frozenset[str] = frozenset()) -> SandboxConfig:
 
 
 def _catalog(path: Path) -> Catalog:
-    catalog = Catalog(
-        backends=[
-            CatalogBackend(
-                id=server,
-                name=server,
-                type="http",
-                tools=[
-                    CatalogTool(
-                        server_id=server,
-                        name="search_records",
-                        description=f"Search records on {server}",
-                        input_schema=QUERY_SCHEMA,
-                    )
-                ],
-            )
+    return write_catalog(
+        path,
+        {
+            server: [
+                {
+                    "name": "search_records",
+                    "description": f"Search records on {server}",
+                    "input_schema": QUERY_SCHEMA,
+                }
+            ]
             for server in ("server_a", "server_b")
-        ]
+        },
     )
-    path.write_text(catalog.model_dump_json(), encoding="utf-8")
-    return catalog
 
 
 @pytest.fixture

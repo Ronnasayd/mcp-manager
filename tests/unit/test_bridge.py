@@ -11,10 +11,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 from src.sandbox import mcp_bridge
 from src.sandbox.bridge import BridgeServer
 from src.sandbox.mcp_bridge import McpToolError, call_mcp_tool
+from tests.catalog_helpers import write_catalog
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -38,26 +38,9 @@ def catalog_path(tmp_path: Path) -> Path:
         "required": ["query"],
         "properties": {"query": {"type": "string"}},
     }
-    catalog = Catalog(
-        backends=[
-            CatalogBackend(
-                id=server,
-                name=server,
-                type="http",
-                tools=[
-                    CatalogTool(
-                        server_id=server,
-                        name="search_records",
-                        description="d",
-                        input_schema=schema,
-                    )
-                ],
-            )
-            for server in ("server_a", "server_b")
-        ]
-    )
     path = tmp_path / "catalog.json"
-    path.write_text(catalog.model_dump_json(), encoding="utf-8")
+    tool = {"name": "search_records", "description": "d", "input_schema": schema}
+    write_catalog(path, {"server_a": [tool], "server_b": [tool]})
     return path
 
 
