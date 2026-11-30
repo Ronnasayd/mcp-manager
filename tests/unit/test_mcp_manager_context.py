@@ -1,7 +1,11 @@
 import json
 import re
 
-from src.hooks.mcp_manager_context import SERVER_DESCRIPTIONS, build_context
+from src.hooks.mcp_manager_context import (
+    SERVER_DESCRIPTIONS,
+    build_context,
+    handle_event,
+)
 
 
 def _catalog(tmp_path, ids):
@@ -49,3 +53,65 @@ def test_hook_01_describes_six_tools_and_execute_code():
     assert 'detail="full"` replaces `get_tool_schema`' in out
     assert "several tool calls or large intermediate results" in out
     assert "stdio" in out
+
+
+def _hook(tmp_path, event, session_id="s1"):
+    payload = {"hook_event_name": event, "session_id": session_id}
+    return handle_event(payload, None, tmp_path / "state")
+
+
+def test_session_start_emits_context(tmp_path):
+    out = _hook(tmp_path, "SessionStart")
+
+    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "# mcp-manager" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_first_prompt_after_session_start_is_skipped(tmp_path):
+    _hook(tmp_path, "SessionStart")
+
+    assert _hook(tmp_path, "UserPromptSubmit") is None
+
+
+def test_second_prompt_after_session_start_emits_context(tmp_path):
+    _hook(tmp_path, "SessionStart")
+    _hook(tmp_path, "UserPromptSubmit")
+
+    out = _hook(tmp_path, "UserPromptSubmit")
+
+    assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert "# mcp-manager" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_skip_is_scoped_to_session(tmp_path):
+    _hook(tmp_path, "SessionStart", session_id="a")
+
+    assert _hook(tmp_path, "UserPromptSubmit", session_id="b") is not None
+    assert _hook(tmp_path, "UserPromptSubmit", session_id="a") is None
+
+
+def test_prompt_without_session_start_emits_context(tmp_path):
+    assert _hook(tmp_path, "UserPromptSubmit") is not None
+
+
+def test_missing_session_id_always_emits(tmp_path):
+    state = tmp_path / "state"
+    handle_event({"hook_event_name": "SessionStart"}, None, state)
+
+    out = handle_event({"hook_event_name": "UserPromptSubmit"}, None, state)
+
+    assert out is not None
+
+
+def test_session_id_cannot_escape_state_dir(tmp_path):
+    _hook(tmp_path, "SessionStart", session_id="../evil")
+
+    assert not (tmp_path / "evil").exists()
+    assert _hook(tmp_path, "UserPromptSubmit", session_id="../evil") is None
+
+
+def test_other_event_does_not_consume_skip(tmp_path):
+    _hook(tmp_path, "SessionStart")
+    _hook(tmp_path, "Stop")
+
+    assert _hook(tmp_path, "UserPromptSubmit") is None

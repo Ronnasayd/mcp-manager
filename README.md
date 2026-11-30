@@ -466,6 +466,12 @@ The script takes the path to `catalog.json` as its only argument, so the
 server/tool table always reflects the latest [catalog build](#building-catalog)
 without editing the hook itself.
 
+The first `UserPromptSubmit` after a `SessionStart` emits nothing, because the
+`SessionStart` context already reaches the model in the same turn. Later prompts
+inject the context again. The script tracks this per `session_id` with a marker
+file in `<tmpdir>/mcp-manager-hook/`. A payload without `session_id` always
+gets the context.
+
 ---
 
 ## Development

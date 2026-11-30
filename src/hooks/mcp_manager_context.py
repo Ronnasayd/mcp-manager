@@ -2,10 +2,18 @@
 """SessionStart/UserPromptSubmit hook: injects mcp-manager usage context.
 
 Usage: mcp_manager_context.py <path-to-catalog.json>
+
+The first UserPromptSubmit after a SessionStart emits nothing, because the
+SessionStart context reaches the model in the same turn.
 """
 
+import hashlib
 import json
+from pathlib import Path
 import sys
+import tempfile
+
+STATE_DIR = Path(tempfile.gettempdir()) / "mcp-manager-hook"
 
 SERVER_DESCRIPTIONS: dict[str, str] = {
     "vrep": "CoppeliaSim (V-REP): search API docs, call functions on running sim",
@@ -102,23 +110,68 @@ def build_context(catalog_path: str | None) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    """Read the hook's stdin payload, then emit additionalContext as JSON."""
-    hook_event_name = "UserPromptSubmit"
-    try:
-        payload = json.load(sys.stdin)
-        hook_event_name = payload.get("hook_event_name", hook_event_name)
-    except (json.JSONDecodeError, ValueError):
-        pass
+def _marker(state_dir: Path, session_id: str) -> Path:
+    # why: session_id comes from stdin; hashing keeps the path inside state_dir.
+    return state_dir / hashlib.sha256(session_id.encode()).hexdigest()
 
-    catalog_path = sys.argv[1] if len(sys.argv) > 1 else None
-    output = {
+
+def _skip_first_prompt(event: str, session_id: str | None, state_dir: Path) -> bool:
+    """Track SessionStart per session; return True for the prompt that follows it."""
+    if not session_id:
+        return False
+    marker = _marker(state_dir, session_id)
+    try:
+        if event == "SessionStart":
+            state_dir.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            return False
+        if event == "UserPromptSubmit" and marker.exists():
+            marker.unlink()
+            return True
+    except OSError:
+        # hazard: state dir unwritable; emitting twice beats failing the hook.
+        pass
+    return False
+
+
+def handle_event(
+    payload: dict, catalog_path: str | None, state_dir: Path = STATE_DIR
+) -> dict | None:
+    """Build the hook output for one event, or None when it must stay silent.
+
+    Args:
+        payload: Hook stdin payload (`hook_event_name`, `session_id`).
+        catalog_path: Path to catalog.json, or None.
+        state_dir: Directory holding per-session SessionStart markers.
+
+    Returns:
+        The hookSpecificOutput JSON object, or None for the first
+        UserPromptSubmit after a SessionStart in the same session.
+    """
+    event = payload.get("hook_event_name", "UserPromptSubmit")
+    if _skip_first_prompt(event, payload.get("session_id"), state_dir):
+        return None
+    return {
         "hookSpecificOutput": {
-            "hookEventName": hook_event_name,
+            "hookEventName": event,
             "additionalContext": build_context(catalog_path),
         }
     }
-    sys.stdout.write(json.dumps(output) + "\n")
+
+
+def main() -> None:
+    """Read the hook's stdin payload, then emit additionalContext as JSON."""
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    catalog_path = sys.argv[1] if len(sys.argv) > 1 else None
+    output = handle_event(payload, catalog_path)
+    if output is not None:
+        sys.stdout.write(json.dumps(output) + "\n")
 
 
 if __name__ == "__main__":
