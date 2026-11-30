@@ -73,7 +73,7 @@ def _validate_arguments(input_schema: dict, arguments: dict) -> list[str]:
     return errors
 
 
-def _error_result(message: str) -> CallToolResult:
+def error_result(message: str) -> CallToolResult:
     """Build a proxy-side error result.
 
     Args:
@@ -135,11 +135,11 @@ async def call_tool(
     try:
         tool = load_catalog(catalog_path).find_tool(server, tool_name)
         if tool is None:
-            return _error_result(f"Tool '{tool_name}' not found on server '{server}'")
+            return error_result(f"Tool '{tool_name}' not found on server '{server}'")
 
         validation_errors = _validate_arguments(tool.input_schema, arguments)
         if validation_errors:
-            return _error_result(
+            return error_result(
                 "Validation failed: "
                 + "; ".join(validation_errors)
                 + "\n\nExpected schema:\n"
@@ -149,13 +149,13 @@ async def call_tool(
         try:
             raw = await manager.call_tool(server, tool_name, arguments)
         except TimeoutError:
-            return _error_result(f"Timeout calling '{tool_name}' on server '{server}'")
+            return error_result(f"Timeout calling '{tool_name}' on server '{server}'")
         except KeyError as e:
-            return _error_result(str(e.args[0]) if e.args else str(e))
+            return error_result(str(e.args[0]) if e.args else str(e))
         # why: any backend failure must reach the client as an isError result.
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.exception("[%s/%s] Tool call failed", server, tool_name)
-            return _error_result(str(e))
+            return error_result(str(e))
         return _to_call_tool_result(raw, server, tool_name)
     finally:
         logger.info(

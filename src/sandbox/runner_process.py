@@ -216,6 +216,10 @@ async def _run_process(
             stderr=err_w,
             start_new_session=True,
         )
+    except BaseException:
+        os.close(out_r)
+        os.close(err_r)
+        raise
     finally:
         os.close(out_w)
         os.close(err_w)

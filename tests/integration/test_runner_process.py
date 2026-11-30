@@ -14,7 +14,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
-from src.sandbox.runner_process import RunOutcome, SandboxConfig, run_code
+from src.sandbox.runner_process import (
+    RunOutcome,
+    SandboxConfig,
+    _run_process,
+    run_code,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -236,3 +241,12 @@ async def test_sbx_10_minimal_env_unisolated(manager, catalog_path, parent_secre
 
     assert parent_secret not in outcome.stdout
     assert outcome.stdout == "['HOME', 'LANG', 'PATH']\n"
+
+
+async def test_spawn_failure_closes_all_pipe_ends(tmp_path):
+    fds_before = set(os.listdir("/proc/self/fd"))
+
+    with pytest.raises(FileNotFoundError):
+        await _run_process(["/nonexistent-binary"], {}, tmp_path, timeout_s=1)
+
+    assert set(os.listdir("/proc/self/fd")) <= fds_before

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from mcp.types import CallToolResult, TextContent
 
 from src.sandbox.runner_process import run_code
-from src.tools.call_tool import _error_result
+from src.tools.call_tool import error_result
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -62,7 +62,7 @@ async def execute_code(
         timeout, or a timeout_s below 1.
     """
     if timeout_s is not None and timeout_s < MIN_TIMEOUT_S:
-        return _error_result(f"timeout_s must be at least {MIN_TIMEOUT_S}")
+        return error_result(f"timeout_s must be at least {MIN_TIMEOUT_S}")
     effective = min(
         DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s, MAX_TIMEOUT_S
     )
