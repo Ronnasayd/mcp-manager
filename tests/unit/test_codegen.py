@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import logging
+import os
+from pathlib import Path
 import sys
 import types
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import pytest
+
+from src.catalog import codegen
 from src.catalog.codegen import (
+    generate_wrappers,
     render_module,
     render_signature,
     to_identifier,
     unique_identifiers,
+    wrapper_key,
 )
-from src.catalog.schema import CatalogTool
-
-if TYPE_CHECKING:
-    import pytest
+from src.catalog.schema import Catalog, CatalogBackend, CatalogTool
 
 LIST_ITEMS = CatalogTool(
     server_id="server_a",
@@ -213,3 +218,175 @@ def test_wrap_12_name_argument_overrides_function_name(monkeypatch):
     assert function.__name__ == "list_items_2"
     assert render_signature(LIST_ITEMS, "list_items_2").startswith("list_items_2(*, ")
     assert calls == [("server_a", "list-items", {"owner": "o"})]
+
+
+def _write_catalog(path: Path, tools: dict[str, list[str]]) -> Path:
+    """Write a catalog with the given tool names per server.
+
+    Args:
+        path: Destination of catalog.json.
+        tools: Tool names keyed by server id.
+
+    Returns:
+        Path: The catalog path.
+    """
+    catalog = Catalog(
+        backends=[
+            CatalogBackend(
+                id=server,
+                name=server,
+                type="http",
+                tools=[CatalogTool(server_id=server, name=name) for name in names],
+            )
+            for server, names in tools.items()
+        ]
+    )
+    path.write_text(catalog.model_dump_json(), encoding="utf-8")
+    return path
+
+
+def _files(root: Path) -> dict[str, int]:
+    return {
+        str(p.relative_to(root)): p.stat().st_mtime_ns
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _generated(cache_root: Path) -> Path:
+    return cache_root / "mcp-manager" / "generated"
+
+
+def test_wrap_01_module_per_tool_under_key_dir(tmp_path):
+    catalog = _write_catalog(
+        tmp_path / "catalog.json",
+        {"server_a": ["list-items", "a-b", "a_b"], "server-b": ["ping"]},
+    )
+    material = catalog.read_bytes() + b"\0" + b"\0" + b"1"
+    expected_key = hashlib.sha256(material).hexdigest()
+
+    result = generate_wrappers(catalog, frozenset(), tmp_path / "cache")
+
+    assert result == _generated(tmp_path / "cache") / expected_key
+    assert set(_files(result)) == {
+        "servers/__init__.py",
+        "servers/server_a/__init__.py",
+        "servers/server_a/list_items.py",
+        "servers/server_a/a_b.py",
+        "servers/server_a/a_b_2.py",
+        "servers/server_b/__init__.py",
+        "servers/server_b/ping.py",
+    }
+    init = (result / "servers/server_a/__init__.py").read_text(encoding="utf-8")
+    assert "from .list_items import list_items" in init
+    assert "from .a_b_2 import a_b_2" in init
+    module = (result / "servers/server_a/a_b_2.py").read_text(encoding="utf-8")
+    assert "def a_b_2() -> Any:" in module
+    assert "'a_b'" in module
+
+
+def test_wrap_01_key_uses_sorted_denylist():
+    data = b"{}"
+
+    ids = ["h", "c", "f", "a", "g", "b", "e", "d"]
+
+    key = wrapper_key(data, frozenset(ids))
+
+    assert key == hashlib.sha256(b"{}\0a,b,c,d,e,f,g,h\0" + b"1").hexdigest()
+
+
+def test_wrap_02_existing_dir_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = _write_catalog(tmp_path / "catalog.json", {"server_a": ["ping"]})
+    first = generate_wrappers(catalog, frozenset(), tmp_path / "cache")
+    before = _files(_generated(tmp_path / "cache"))
+
+    def no_render(*_args: object) -> str:
+        raise AssertionError("a reused key directory must not be regenerated")
+
+    monkeypatch.setattr(codegen, "render_module", no_render)
+
+    second = generate_wrappers(catalog, frozenset(), tmp_path / "cache")
+
+    assert second == first
+    assert _files(_generated(tmp_path / "cache")) == before
+    assert [p.name for p in _generated(tmp_path / "cache").iterdir()] == [first.name]
+
+
+def test_wrap_06_denied_servers_skipped(tmp_path):
+    catalog = _write_catalog(
+        tmp_path / "catalog.json", {"server_a": ["ping"], "server_b": ["ping"]}
+    )
+
+    result = generate_wrappers(catalog, frozenset({"server_b"}), tmp_path / "cache")
+
+    assert (result / "servers/server_a/ping.py").is_file()
+    assert not (result / "servers/server_b").exists()
+
+
+def test_wrap_10_atomic_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = _write_catalog(tmp_path / "catalog.json", {"server_a": ["ping"]})
+    target = _generated(tmp_path / "cache") / wrapper_key(
+        catalog.read_bytes(), frozenset()
+    )
+    real_rename = os.rename
+    staging_parents: list[Path] = []
+
+    def racing_rename(src: str, dst: str) -> None:
+        staging_parents.append(Path(src).parent)
+        (Path(dst) / "servers").mkdir(parents=True)
+        (Path(dst) / "servers" / "winner.py").write_text("", encoding="utf-8")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(codegen.os, "rename", racing_rename)
+
+    result = generate_wrappers(catalog, frozenset(), tmp_path / "cache")
+
+    assert result == target
+    assert set(_files(result)) == {"servers/winner.py"}
+    assert staging_parents == [target.parent]
+    assert [p.name for p in target.parent.iterdir()] == [target.name]
+
+
+def test_wrap_10_failed_write_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = _write_catalog(tmp_path / "catalog.json", {"server_a": ["ping"]})
+
+    def failing_render(*_args: object) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(codegen, "render_module", failing_render)
+
+    with pytest.raises(OSError, match="disk full"):
+        generate_wrappers(catalog, frozenset(), tmp_path / "cache")
+
+    assert not list(_generated(tmp_path / "cache").iterdir())
+
+
+def test_wrap_11_new_key_on_change(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    catalog = _write_catalog(tmp_path / "catalog.json", {"server_a": ["ping"]})
+    original = generate_wrappers(catalog, frozenset(), cache)
+
+    denied = generate_wrappers(catalog, frozenset({"server_a"}), cache)
+    _write_catalog(catalog, {"server_a": ["ping", "pong"]})
+    changed = generate_wrappers(catalog, frozenset(), cache)
+    monkeypatch.setattr(codegen, "CODEGEN_VERSION", 2)
+    versioned = generate_wrappers(catalog, frozenset(), cache)
+
+    keys = {original.name, denied.name, changed.name, versioned.name}
+    assert len(keys) == 4
+    assert {p.name for p in _generated(cache).iterdir()} == keys
+    assert set(_files(original)) == {
+        "servers/__init__.py",
+        "servers/server_a/__init__.py",
+        "servers/server_a/ping.py",
+    }
+    assert set(_files(changed)) == {
+        "servers/__init__.py",
+        "servers/server_a/__init__.py",
+        "servers/server_a/ping.py",
+        "servers/server_a/pong.py",
+    }

@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
 import keyword
 import logging
+import os
+from pathlib import Path
 import re
+import shutil
+import tempfile
 from typing import TYPE_CHECKING
 
+from src.catalog.schema import Catalog
+
 if TYPE_CHECKING:
-    from src.catalog.schema import CatalogTool
+    from src.catalog.schema import CatalogBackend, CatalogTool
 
 logger = logging.getLogger(__name__)
 
+CODEGEN_VERSION = 1
 CALL_ALIAS = "_call_mcp_tool"
 # invariant: generated names never take these; the module itself uses them.
 RESERVED = frozenset({CALL_ALIAS, "_pairs", "__init__"})
@@ -137,3 +145,75 @@ def render_module(tool: CatalogTool, name: str | None = None) -> str:
         "        {_key: _value for _key, _value in _pairs if _value is not None},\n"
         "    )\n"
     )
+
+
+def wrapper_key(catalog_bytes: bytes, denied: frozenset[str]) -> str:
+    """Hash what the generated wrappers depend on.
+
+    Args:
+        catalog_bytes: Raw catalog file content.
+        denied: Server ids excluded from execute_code.
+
+    Returns:
+        str: Hex sha256 of the catalog bytes, the sorted denylist and
+        CODEGEN_VERSION, separated by NUL bytes.
+    """
+    denylist = ",".join(sorted(denied)).encode()
+    material = b"\0".join([catalog_bytes, denylist, str(CODEGEN_VERSION).encode()])
+    return hashlib.sha256(material).hexdigest()
+
+
+def _write_server(package: Path, backend: CatalogBackend) -> None:
+    package.mkdir()
+    names = unique_identifiers([tool.name for tool in backend.tools])
+    for tool, name in zip(backend.tools, names, strict=True):
+        (package / f"{name}.py").write_text(render_module(tool, name), encoding="utf-8")
+    exports = "".join(f"from .{name} import {name}\n" for name in names)
+    (package / "__init__.py").write_text(exports, encoding="utf-8")
+
+
+def _write_package(servers: Path, catalog: Catalog, denied: frozenset[str]) -> None:
+    servers.mkdir()
+    (servers / "__init__.py").write_text("", encoding="utf-8")
+    backends = [backend for backend in catalog.backends if backend.id not in denied]
+    names = unique_identifiers([backend.id for backend in backends])
+    for backend, name in zip(backends, names, strict=True):
+        _write_server(servers / name, backend)
+
+
+def generate_wrappers(
+    catalog_path: Path, denied: frozenset[str], cache_root: Path
+) -> Path:
+    """Write the `servers` wrapper package for the catalog, once per key.
+
+    Args:
+        catalog_path: Tool catalog file.
+        denied: Server ids that get no modules.
+        cache_root: Cache base, `$XDG_CACHE_HOME` or `~/.cache` in production.
+
+    Returns:
+        Path: `<cache_root>/mcp-manager/generated/<key>`, the directory that
+        holds `servers/`.
+
+    Raises:
+        OSError: The catalog cannot be read or the cache cannot be written.
+        ValueError: The catalog content is not a valid catalog.
+    """
+    data = catalog_path.read_bytes()
+    target = cache_root / "mcp-manager" / "generated" / wrapper_key(data, denied)
+    if target.is_dir():
+        return target
+    catalog = Catalog.model_validate_json(data)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f"{target.name}.tmp", dir=target.parent))
+    try:
+        _write_package(staging / "servers", catalog, denied)
+        try:
+            os.rename(staging, target)
+        except OSError:
+            # invariant: a concurrent start that renamed first wins; its tree is whole.
+            if not target.is_dir():
+                raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return target
