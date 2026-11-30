@@ -113,6 +113,29 @@ def test_wrap_03_json_type_mapping():
     )
 
 
+def test_wrap_03_type_list_and_boolean_schema():
+    tool = CatalogTool(
+        server_id="s",
+        name="t",
+        input_schema={
+            "required": ["nullable", "multi", "only_null", "free"],
+            "properties": {
+                "nullable": {"type": ["string", "null"]},
+                "multi": {"type": ["string", "integer"]},
+                "only_null": {"type": ["null"]},
+                "free": True,
+                "odd": {"type": {"not": "a type"}},
+                "opt": {"type": ["integer", "null"]},
+            },
+        },
+    )
+
+    assert render_signature(tool) == (
+        "t(*, nullable: str, multi: Any, only_null: Any, free: Any, "
+        "odd: Any = None, opt: int | None = None) -> Any"
+    )
+
+
 def test_wrap_03_no_properties(monkeypatch):
     tool = CatalogTool(server_id="s", name="ping", description="Ping.")
 

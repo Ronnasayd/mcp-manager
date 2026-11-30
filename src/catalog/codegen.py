@@ -84,6 +84,23 @@ def unique_identifiers(
     return result
 
 
+def _type_name(schema: object) -> str:
+    """Map a property schema to a Python annotation, `Any` when not one type.
+
+    Args:
+        schema: Property schema; JSON Schema also allows booleans here.
+
+    Returns:
+        str: The mapped type for a single non-null `type`, else `Any`.
+    """
+    json_type = schema.get("type") if isinstance(schema, dict) else None
+    if isinstance(json_type, list):
+        # why: JSON Schema allows `"type": [...]`; nullability is already `| None`.
+        non_null = [item for item in json_type if item != "null"]
+        json_type = non_null[0] if len(non_null) == 1 else None
+    return JSON_TYPES.get(json_type, "Any") if isinstance(json_type, str) else "Any"
+
+
 def _parameters(tool: CatalogTool) -> list[tuple[str, str, str]]:
     """Return (original name, identifier, rendered parameter) per property."""
     properties = tool.input_schema.get("properties") or {}
@@ -93,7 +110,7 @@ def _parameters(tool: CatalogTool) -> list[tuple[str, str, str]]:
     for original, identifier in zip(
         originals, unique_identifiers(originals), strict=True
     ):
-        type_name = JSON_TYPES.get(properties[original].get("type"), "Any")
+        type_name = _type_name(properties[original])
         if original in required:
             text = f"{identifier}: {type_name}"
         elif type_name == "Any":
